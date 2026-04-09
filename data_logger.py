@@ -74,6 +74,10 @@ def start() -> str:
     return ts
 
 
+_last_anomaly_cls   = ""
+_last_anomaly_time  = 0.0
+_last_obstacle_time = 0.0
+
 def write_frame(telemetry: dict, classification: dict, cmd: str, mode: str):
     """Call this every time a new telemetry frame arrives (~2 Hz)."""
     global _frame_count
@@ -112,14 +116,22 @@ def write_frame(telemetry: dict, classification: dict, cmd: str, mode: str):
             log.warning("Write error: %s", e)
 
     # Auto-log anomaly events
-    cls = classification.get("label", "")
-    if cls in ("POSSIBLE HOTSPOT", "UNSAFE"):
-        log_event("ANOMALY", f"{cls} — temp={telemetry.get('temperature',0):.1f}°C gas={telemetry.get('gas',0):.0f}ppm")
+# Debounced anomaly logging — fires on change or every 30 s max
+global _last_anomaly_cls, _last_anomaly_time, _last_obstacle_time
+cls_label = classification.get("label", "")
+now = time.time()
+if cls_label in ("POSSIBLE HOTSPOT", "UNSAFE"):
+    if cls_label != _last_anomaly_cls or (now - _last_anomaly_time) > 30:
+        log_event("ANOMALY", f"{cls_label} — temp={telemetry.get('temperature',0):.1f}°C gas={telemetry.get('gas',0):.0f}ppm")
+        _last_anomaly_cls  = cls_label
+        _last_anomaly_time = now
+else:
+    _last_anomaly_cls = ""   # reset so next anomaly logs immediately
 
-    dist = telemetry.get("distance_cm", 999)
-    if 0 < dist < 20:
-        log_event("OBSTACLE", f"Distance {dist:.0f} cm — failsafe active")
-
+dist = telemetry.get("distance_cm", 999)
+if 0 < dist < 20 and (now - _last_obstacle_time) > 5:
+    log_event("OBSTACLE", f"Distance {dist:.0f} cm — failsafe active")
+    _last_obstacle_time = now
 
 def log_event(event_type: str, detail: str = ""):
     """Add a timestamped event to the rolling log."""

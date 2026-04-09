@@ -149,23 +149,24 @@ def _placeholder_frame() -> bytes:
     except Exception:
         return b"\xff\xd8\xff\xd9"
 
-
 def _generate_mjpeg():
+    import io
+    import cv2
     while True:
         if _camera is not None:
             try:
-                import io as _io
-                buf = _io.BytesIO()
                 with _camera_lock:
-                    _camera.capture_file(buf, format="jpeg")
-                frame_bytes = buf.getvalue()
+                    # capture_array() returns a numpy RGB array — correct for video config
+                    arr = _camera.capture_array()
+                # Convert RGB→BGR for cv2, then encode to JPEG
+                frame_bytes = cv2.imencode(".jpg", arr[:, :, ::-1],
+                                           [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
             except Exception:
                 frame_bytes = _placeholder_frame()
         else:
             frame_bytes = _placeholder_frame()
         yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame_bytes + b"\r\n"
-        time.sleep(1 / 30)
-
+        time.sleep(1 / 25)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Routes
@@ -353,7 +354,9 @@ def capture():
     if _camera is not None:
         try:
             with _camera_lock:
-                _camera.capture_file(str(filepath))
+arr = _camera.capture_array()
+import cv2
+cv2.imwrite(str(filepath), arr[:, :, ::-1])
         except Exception as e:
             return jsonify({"ok": False, "error": str(e)}), 500
     else:
