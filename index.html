@@ -1,0 +1,1047 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EDGE-AI ROVER — MISSION CONTROL v2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@300;400;600;700;900&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+:root {
+  --bg:      #060a12;
+  --surf:    #0a1020;
+  --panel:   #0c1525;
+  --bdr:     #142038;
+  --bdr2:    #0a1828;
+  --acc:     #00c8ff;
+  --acc2:    #006fa8;
+  --grn:     #00e87a;
+  --amb:     #ffb300;
+  --red:     #ff2244;
+  --purp:    #9b6dff;
+  --pink:    #ff6eb4;
+  --mono:    'Share Tech Mono', monospace;
+  --sans:    'Barlow Condensed', sans-serif;
+  --tx:      #9ab8d0;
+  --txd:     #3a5570;
+  --txh:     #d8eeff;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+
+body{
+  background:var(--bg);
+  color:var(--tx);
+  font-family:var(--mono);
+  font-size:11px;
+  height:100vh;
+  overflow:hidden;
+}
+
+/* scanlines */
+body::before{
+  content:'';position:fixed;inset:0;z-index:9999;
+  background:repeating-linear-gradient(0deg,transparent,transparent 3px,rgba(0,0,0,0.03) 3px,rgba(0,0,0,0.03) 4px);
+  pointer-events:none;
+}
+
+/* ── Layout: header + 3-col body + footer ─────────────────────────────────── */
+#app{
+  display:grid;
+  grid-template-rows:44px 1fr 200px;
+  grid-template-columns:240px 1fr 240px;
+  grid-template-areas:
+    "hdr hdr hdr"
+    "lft ctr rgt"
+    "ftr ftr ftr";
+  height:100vh;
+  gap:2px;
+  padding:2px;
+}
+
+/* ── Header ── */
+#hdr{
+  grid-area:hdr;background:var(--surf);
+  border-bottom:1px solid var(--bdr);
+  display:flex;align-items:center;padding:0 14px;gap:14px;
+}
+#hdr h1{
+  font-family:var(--sans);font-size:18px;font-weight:900;
+  letter-spacing:5px;color:var(--acc);text-transform:uppercase;
+  white-space:nowrap;
+}
+.hsep{flex:1}
+.hpill{
+  display:flex;align-items:center;gap:5px;
+  padding:2px 8px;border:1px solid var(--bdr);border-radius:2px;
+  font-size:10px;letter-spacing:1px;white-space:nowrap;
+}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--txd)}
+.dot.live{background:var(--grn);box-shadow:0 0 5px var(--grn)}
+.dot.warn{background:var(--amb)}
+.dot.dead{background:var(--red)}
+#clock{color:var(--txd);font-size:11px;min-width:72px}
+#mode-badge{
+  font-family:var(--sans);font-size:12px;font-weight:700;letter-spacing:2px;
+  padding:2px 10px;border-radius:2px;border:1px solid var(--bdr);color:var(--txd);
+}
+#mode-badge.manual{border-color:var(--grn);color:var(--grn)}
+#mode-badge.auto{border-color:var(--amb);color:var(--amb)}
+#mode-badge.mission{border-color:var(--purp);color:var(--purp)}
+
+/* ── Column wrappers ── */
+#lft,#rgt{
+  display:flex;flex-direction:column;gap:2px;overflow:hidden;
+}
+#lft{grid-area:lft}
+#rgt{grid-area:rgt}
+#ctr{grid-area:ctr;position:relative;background:var(--bg)}
+
+/* ── Panels ── */
+.panel{
+  background:var(--panel);border:1px solid var(--bdr2);
+  display:flex;flex-direction:column;overflow:hidden;min-height:0;
+}
+.ph{
+  display:flex;align-items:center;gap:7px;
+  padding:5px 9px;border-bottom:1px solid var(--bdr2);
+  font-family:var(--sans);font-size:10px;font-weight:700;
+  letter-spacing:2px;color:var(--txd);text-transform:uppercase;flex-shrink:0;
+}
+.ph::before{
+  content:'';display:block;width:3px;height:10px;
+  background:var(--acc);flex-shrink:0;border-radius:1px;
+}
+.pb{flex:1;overflow:hidden;padding:7px}
+.pb.scroll{overflow-y:auto}
+
+/* ── Sensor row ── */
+.sr{
+  display:flex;justify-content:space-between;align-items:center;
+  padding:4px 0;border-bottom:1px solid rgba(20,32,56,0.6);
+}
+.sl{color:var(--txd);font-size:10px;letter-spacing:1px}
+.sv{color:var(--txh);font-size:12px}
+.su{color:var(--txd);font-size:9px;margin-left:2px}
+.sim-tag{
+  font-size:8px;color:var(--amb);border:1px solid var(--amb);
+  padding:0 2px;border-radius:1px;margin-left:3px;opacity:.8;
+}
+
+/* ── Dist bar ── */
+.db-wrap{margin-top:3px;height:5px;background:var(--bdr2);border-radius:1px;overflow:hidden}
+.db-fill{height:100%;border-radius:1px;transition:width .2s,background .2s;background:var(--grn)}
+
+/* ── 3D viewport ── */
+#vp{width:100%;height:100%;position:relative}
+#tc{width:100%!important;height:100%!important;display:block}
+.hud{
+  position:absolute;font-family:var(--mono);font-size:10px;
+  color:var(--txd);pointer-events:none;line-height:1.9;
+}
+#htl{top:8px;left:8px}
+#htr{top:8px;right:8px;text-align:right}
+#hbl{bottom:8px;left:8px}
+#hbr{bottom:8px;right:8px;text-align:right}
+.hv{color:var(--acc)}
+.hw{color:var(--amb)}
+.hr{color:var(--red)}
+
+#crosshair{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:24px;height:24px;pointer-events:none;
+}
+#crosshair::before,#crosshair::after{
+  content:'';position:absolute;background:rgba(0,200,255,0.25);
+}
+#crosshair::before{left:50%;top:0;width:1px;height:100%}
+#crosshair::after{top:50%;left:0;height:1px;width:100%}
+
+#cls-badge{
+  position:absolute;top:12px;left:50%;transform:translateX(-50%);
+  pointer-events:none;text-align:center;opacity:0;transition:opacity .3s;
+}
+#cls-badge.show{opacity:1}
+#cls-label{
+  font-family:var(--sans);font-size:12px;font-weight:700;letter-spacing:3px;
+  padding:3px 12px;border-radius:2px;border:1px solid currentColor;
+}
+
+/* ── Controls ── */
+.cgrid{
+  display:grid;grid-template-columns:repeat(3,1fr);
+  grid-template-rows:repeat(3,1fr);gap:3px;
+  flex:1;
+}
+.cb{
+  background:rgba(10,16,32,0.9);border:1px solid var(--bdr);
+  color:var(--acc);font-family:var(--mono);font-size:10px;letter-spacing:1px;
+  cursor:pointer;transition:background .1s,border-color .1s;
+  display:flex;align-items:center;justify-content:center;
+  flex-direction:column;gap:2px;user-select:none;border-radius:2px;
+}
+.cb:hover{background:rgba(0,80,130,.3);border-color:var(--acc)}
+.cb:active,.cb.pressed{background:var(--acc2);border-color:var(--acc);color:#fff}
+.cb.stop{border-color:var(--red);color:var(--red)}
+.cb.stop:hover{background:rgba(255,34,68,.2)}
+.cb.stop:active{background:var(--red);color:#000}
+.cb.auto-btn{border-color:var(--grn);color:var(--grn)}
+.cb.auto-btn.active{background:rgba(0,232,122,.2)}
+.cb.mis-btn{border-color:var(--purp);color:var(--purp)}
+.cb.mis-btn:hover{background:rgba(155,109,255,.2)}
+.bi{font-size:14px;line-height:1}
+.bl{font-size:8px;opacity:.65}
+
+/* ── Footer ── */
+#ftr{
+  grid-area:ftr;background:var(--surf);
+  border-top:1px solid var(--bdr);
+  display:flex;gap:2px;padding:2px;
+}
+#f-ctrl{width:200px;flex-shrink:0;padding:3px;display:flex;flex-direction:column;gap:3px}
+#f-chart{flex:1;display:flex;flex-direction:column;gap:3px;padding:3px}
+#f-cam{width:260px;flex-shrink:0;position:relative;background:#000;overflow:hidden}
+#cam-img{width:100%;height:100%;object-fit:cover;display:block}
+#cam-ov{
+  position:absolute;bottom:0;left:0;right:0;
+  background:linear-gradient(transparent,rgba(6,10,18,.9));
+  padding:5px 8px;display:flex;justify-content:space-between;align-items:flex-end;
+}
+.chart-w{flex:1;min-height:0;position:relative}
+
+/* ── Mission panel ── */
+.mis-list{display:flex;flex-direction:column;gap:3px;margin-top:4px}
+.mis-item{
+  padding:5px 8px;border:1px solid var(--bdr);border-radius:2px;
+  cursor:pointer;transition:border-color .15s,background .15s;
+}
+.mis-item:hover{border-color:var(--purp);background:rgba(155,109,255,.08)}
+.mis-name{color:var(--txh);font-family:var(--sans);font-size:12px;font-weight:600}
+.mis-desc{color:var(--txd);font-size:9px;margin-top:2px}
+
+/* ── Mission progress bar ── */
+#mis-prog-wrap{
+  display:none;padding:6px 0;border-top:1px solid var(--bdr2);margin-top:4px;
+}
+#mis-prog-label{color:var(--purp);font-size:10px;margin-bottom:3px}
+#mis-prog-bar-bg{height:4px;background:var(--bdr2);border-radius:2px;overflow:hidden}
+#mis-prog-bar{height:100%;background:var(--purp);border-radius:2px;transition:width .4s}
+#mis-step-desc{color:var(--txd);font-size:9px;margin-top:3px}
+
+/* ── Event log ── */
+.ev-list{display:flex;flex-direction:column;gap:2px}
+.ev{
+  display:flex;gap:6px;align-items:flex-start;
+  padding:3px 0;border-bottom:1px solid rgba(20,32,56,0.4);
+  line-height:1.4;
+}
+.ev-time{color:var(--txd);flex-shrink:0;font-size:10px}
+.ev-type{
+  flex-shrink:0;font-size:9px;padding:1px 4px;border-radius:1px;
+  font-weight:bold;letter-spacing:.5px;min-width:70px;text-align:center;
+}
+.ev-det{color:var(--tx);font-size:10px}
+.ev-CMD     {background:rgba(0,200,255,.15);color:var(--acc)}
+.ev-FAILSAFE{background:rgba(255,34,68,.2);color:var(--red)}
+.ev-ANOMALY {background:rgba(255,179,0,.2);color:var(--amb)}
+.ev-OBSTACLE{background:rgba(255,34,68,.15);color:var(--red)}
+.ev-CAPTURE {background:rgba(155,109,255,.15);color:var(--purp)}
+.ev-MISSION_START,.ev-MISSION_COMPLETE,.ev-MISSION_STEP{background:rgba(155,109,255,.1);color:var(--purp)}
+.ev-AUTO_START,.ev-AUTO_STOP{background:rgba(0,232,122,.1);color:var(--grn)}
+.ev-SESSION_START{background:rgba(0,200,255,.1);color:var(--acc)}
+
+/* ── Session panel ── */
+.sess-item{
+  display:flex;justify-content:space-between;align-items:center;
+  padding:4px 0;border-bottom:1px solid rgba(20,32,56,0.4);
+}
+.sess-name{color:var(--tx);font-size:10px;cursor:pointer}
+.sess-name:hover{color:var(--acc)}
+.sess-info{color:var(--txd);font-size:9px}
+.dl-btn{
+  font-size:9px;padding:1px 5px;border:1px solid var(--bdr);
+  border-radius:1px;cursor:pointer;color:var(--acc);background:none;
+  font-family:var(--mono);
+}
+.dl-btn:hover{border-color:var(--acc);background:rgba(0,200,255,.1)}
+
+/* ── IMU gauges ── */
+.imu-row{display:flex;gap:6px;margin-top:4px}
+.imu-g{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px}
+.imu-gl{font-size:9px;color:var(--txd);letter-spacing:1px}
+.imu-gv{font-size:12px;color:var(--acc)}
+
+/* ── Classification ── */
+#env-label{
+  font-family:var(--sans);font-size:15px;font-weight:700;
+  letter-spacing:3px;color:var(--grn);text-align:center;
+}
+#env-bar-bg{height:4px;background:var(--bdr2);border-radius:2px;overflow:hidden;margin-top:4px}
+#env-bar{height:100%;background:var(--grn);width:10%;border-radius:2px;transition:width .5s,background .5s}
+#env-reason{font-size:9px;color:var(--txd);text-align:center;margin-top:4px;line-height:1.5}
+
+/* ── pH ── */
+.ph-segs{display:flex;gap:3px;margin-top:5px}
+.ph-seg{
+  flex:1;height:6px;border-radius:1px;opacity:.25;
+  transition:opacity .3s,box-shadow .3s;
+}
+.ph-seg.active{opacity:1;box-shadow:0 0 6px currentColor}
+
+/* ── Gallery ── */
+#gallery{display:flex;gap:3px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--bdr) transparent;margin-top:4px}
+#gallery img{height:44px;width:auto;border:1px solid var(--bdr);border-radius:1px;cursor:pointer}
+#gallery img:hover{border-color:var(--acc)}
+
+/* ── Failsafe banner ── */
+#failsafe-banner{
+  display:none;position:fixed;top:46px;left:0;right:0;z-index:9998;
+  background:var(--red);color:#fff;text-align:center;
+  font-family:var(--sans);font-size:13px;font-weight:700;letter-spacing:3px;
+  padding:5px;animation:blink-bg .6s step-start infinite;
+}
+@keyframes blink-bg{50%{background:#880020}}
+
+/* ── Replay overlay ── */
+#replay-bar{
+  display:none;position:fixed;bottom:204px;left:50%;transform:translateX(-50%);
+  background:var(--surf);border:1px solid var(--purp);border-radius:3px;
+  padding:6px 14px;z-index:500;display:none;gap:10px;align-items:center;
+}
+#replay-bar.show{display:flex}
+
+/* scrollbar */
+::-webkit-scrollbar{width:3px;height:3px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--bdr);border-radius:2px}
+</style>
+</head>
+<body>
+
+<div id="failsafe-banner">⚠ FAILSAFE — OBSTACLE DETECTED — FORWARD BLOCKED</div>
+<div id="replay-bar">
+  <span style="color:var(--purp);font-size:10px;letter-spacing:1px">REPLAY MODE</span>
+  <span id="rp-label" style="color:var(--txd);font-size:10px">--/--</span>
+  <button class="dl-btn" onclick="stopReplay()">STOP</button>
+</div>
+
+<div id="app">
+
+<!-- ══ HEADER ══════════════════════════════════════════════════════════════ -->
+<header id="hdr">
+  <h1>Edge-AI Rover</h1>
+  <span style="color:var(--txd);font-family:var(--sans);font-size:11px;letter-spacing:2px">MISSION CONTROL v2</span>
+  <div class="hsep"></div>
+  <div class="hpill"><div class="dot" id="d-motor"></div>MOTORS</div>
+  <div class="hpill"><div class="dot" id="d-arduino"></div>ARDUINO</div>
+  <div class="hpill"><div class="dot" id="d-ultra"></div>ULTRASONIC</div>
+  <div class="hpill"><div class="dot live"></div>SERVER</div>
+  <span id="mode-badge" class="manual">MANUAL</span>
+  <span id="clock">--:--:--</span>
+</header>
+
+<!-- ══ LEFT COLUMN ══════════════════════════════════════════════════════════ -->
+<div id="lft">
+
+  <!-- Telemetry -->
+  <div class="panel" style="flex:1">
+    <div class="ph">Telemetry</div>
+    <div class="pb scroll">
+      <div class="sr"><span class="sl">TEMPERATURE</span><span><span class="sv" id="s-temp">--.-</span><span class="su">°C</span><span class="sim-tag">SIM</span></span></div>
+      <div class="sr"><span class="sl">GAS</span><span><span class="sv" id="s-gas">---</span><span class="su">ppm</span></span></div>
+      <div class="sr"><span class="sl">PRESSURE</span><span><span class="sv" id="s-press">----</span><span class="su">hPa</span></span></div>
+      <div class="sr"><span class="sl">DISTANCE</span><span><span class="sv" id="s-dist">---</span><span class="su">cm</span></span></div>
+      <div class="db-wrap"><div class="db-fill" id="db" style="width:100%"></div></div>
+      <div class="sr" style="margin-top:6px"><span class="sl">X-POS</span><span class="sv" id="s-x">0.00</span></div>
+      <div class="sr"><span class="sl">Y-POS</span><span class="sv" id="s-y">0.00</span></div>
+      <div class="sr"><span class="sl">Ax</span><span><span class="sv" id="s-ax">0.000</span><span class="su">g</span></span></div>
+      <div class="sr"><span class="sl">Ay</span><span><span class="sv" id="s-ay">0.000</span><span class="su">g</span></span></div>
+      <div class="sr"><span class="sl">Az</span><span><span class="sv" id="s-az">0.000</span><span class="su">g</span></span></div>
+    </div>
+  </div>
+
+  <!-- IMU -->
+  <div class="panel" style="flex:0 0 110px">
+    <div class="ph">IMU Attitude</div>
+    <div class="pb">
+      <div class="imu-row">
+        <div class="imu-g"><div class="imu-gl">PITCH</div><canvas id="gp" width="56" height="56"></canvas><div class="imu-gv" id="vp2">0.0°</div></div>
+        <div class="imu-g"><div class="imu-gl">ROLL</div><canvas id="gr" width="56" height="56"></canvas><div class="imu-gv" id="vr">0.0°</div></div>
+        <div class="imu-g"><div class="imu-gl">YAW</div><canvas id="gy" width="56" height="56"></canvas><div class="imu-gv" id="vy">0.0°</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Environment classification -->
+  <div class="panel" style="flex:0 0 90px">
+    <div class="ph">Environment</div>
+    <div class="pb" style="display:flex;flex-direction:column;justify-content:center">
+      <div id="env-label">SAFE</div>
+      <div id="env-bar-bg"><div id="env-bar"></div></div>
+      <div id="env-reason">All parameters nominal</div>
+    </div>
+  </div>
+
+</div><!-- #lft -->
+
+<!-- ══ CENTER: 3D Viewport ════════════════════════════════════════════════════ -->
+<div id="ctr" class="panel">
+  <div class="ph">3D Rover — Live IMU Attitude</div>
+  <div id="vp">
+    <canvas id="tc"></canvas>
+    <div class="hud" id="htl">
+      <div>MODE: <span class="hv" id="h-mode">MANUAL</span></div>
+      <div>CMD:  <span class="hv" id="h-cmd">STOP</span></div>
+      <div>DIST: <span class="hv" id="h-dist">-- cm</span></div>
+    </div>
+    <div class="hud" id="htr">
+      <div>P: <span class="hv" id="h-p">0.0</span>°</div>
+      <div>R: <span class="hv" id="h-r">0.0</span>°</div>
+      <div>Y: <span class="hv" id="h-y">0.0</span>°</div>
+    </div>
+    <div class="hud" id="hbl">
+      <div>TEMP: <span class="hv" id="h-temp">--</span>°C <span class="hw">[SIM]</span></div>
+      <div>GAS:  <span class="hv" id="h-gas">--</span> ppm</div>
+    </div>
+    <div class="hud" id="hbr">
+      <div id="h-elapsed">T+00:00:00</div>
+      <div>FPS: <span class="hv" id="h-fps">--</span></div>
+    </div>
+    <div id="crosshair"></div>
+    <div id="cls-badge"><div id="cls-label">SAFE</div></div>
+  </div>
+</div>
+
+<!-- ══ RIGHT COLUMN ══════════════════════════════════════════════════════════ -->
+<div id="rgt">
+
+  <!-- Missions -->
+  <div class="panel" style="flex:1;min-height:0">
+    <div class="ph">Missions</div>
+    <div class="pb scroll" style="display:flex;flex-direction:column">
+      <div id="mis-list" class="mis-list"></div>
+      <div id="mis-prog-wrap">
+        <div id="mis-prog-label">RUNNING: --</div>
+        <div id="mis-prog-bar-bg"><div id="mis-prog-bar" style="width:0%"></div></div>
+        <div id="mis-step-desc" style="margin-top:3px"></div>
+        <div style="display:flex;gap:4px;margin-top:6px">
+          <button class="cb mis-btn" onclick="fetch('/mission/pause')" style="flex:1;height:24px">PAUSE</button>
+          <button class="cb mis-btn" onclick="fetch('/mission/resume')" style="flex:1;height:24px">RESUME</button>
+          <button class="cb stop" onclick="fetch('/mission/abort')" style="flex:1;height:24px">ABORT</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- pH Strip -->
+  <div class="panel" style="flex:0 0 auto">
+    <div class="ph">pH Analysis</div>
+    <div class="pb" style="display:flex;flex-direction:column;gap:5px">
+      <input type="file" id="ph-upload" accept="image/*" style="width:100%;font-size:9px;color:var(--txd)">
+      <button class="cb mis-btn" onclick="uploadPH()" style="width:100%;height:26px">ANALYZE STRIP</button>
+      <div id="ph-result" style="display:none;flex-direction:column;gap:3px">
+        <div class="sr"><span class="sl">CATEGORY</span><span class="sv" id="ph-cat">--</span></div>
+        <div class="sr"><span class="sl">pH EST</span><span class="sv" id="ph-val">--</span></div>
+        <div class="sr"><span class="sl">CONFIDENCE</span><span class="sv" id="ph-conf">--%</span></div>
+        <div class="sr"><span class="sl">HOTSPOT?</span><span class="sv" id="ph-risk">--</span></div>
+        <div class="ph-segs">
+          <div class="ph-seg" id="ph-acidic"   style="background:#ff4444;color:#ff4444"></div>
+          <div class="ph-seg" id="ph-neutral"  style="background:#00e87a;color:#00e87a"></div>
+          <div class="ph-seg" id="ph-alkaline" style="background:#9b6dff;color:#9b6dff"></div>
+        </div>
+      </div>
+      <div id="gallery"></div>
+    </div>
+  </div>
+
+  <!-- System status -->
+  <div class="panel" style="flex:0 0 auto">
+    <div class="ph">System</div>
+    <div class="pb">
+      <div class="sr"><span class="sl">MOTORS</span><span class="sv" id="hw-mot">--</span></div>
+      <div class="sr"><span class="sl">ARDUINO</span><span class="sv" id="hw-ard">--</span></div>
+      <div class="sr"><span class="sl">ULTRASONIC</span><span class="sv" id="hw-ult">--</span></div>
+      <div class="sr"><span class="sl">FRAMES</span><span class="sv" id="hw-frm">0</span></div>
+      <div class="sr"><span class="sl">SESSION</span><span class="sv" id="hw-ses" style="font-size:9px">--</span></div>
+    </div>
+  </div>
+
+</div><!-- #rgt -->
+
+<!-- ══ FOOTER ══════════════════════════════════════════════════════════════ -->
+<footer id="ftr">
+
+  <!-- Controls -->
+  <div id="f-ctrl" class="panel">
+    <div class="ph" style="font-size:9px">Controls</div>
+    <div style="padding:3px;flex:1;display:flex;flex-direction:column;gap:3px">
+      <div class="cgrid" style="flex:1">
+        <div></div>
+        <button class="cb" id="btn-fwd"   onpointerdown="startCmd('forward')"  onpointerup="endCmd()" onpointerleave="endCmd()"><span class="bi">▲</span><span class="bl">FWD</span></button>
+        <div></div>
+        <button class="cb" id="btn-left"  onpointerdown="startCmd('left')"     onpointerup="endCmd()" onpointerleave="endCmd()"><span class="bi">◄</span><span class="bl">LEFT</span></button>
+        <button class="cb stop"           onclick="sendCmd('stop')"><span class="bi">■</span><span class="bl">STOP</span></button>
+        <button class="cb" id="btn-right" onpointerdown="startCmd('right')"    onpointerup="endCmd()" onpointerleave="endCmd()"><span class="bi">►</span><span class="bl">RIGHT</span></button>
+        <div></div>
+        <button class="cb" id="btn-back"  onpointerdown="startCmd('backward')" onpointerup="endCmd()" onpointerleave="endCmd()"><span class="bi">▼</span><span class="bl">BACK</span></button>
+        <div></div>
+      </div>
+      <div style="display:flex;gap:3px">
+        <button class="cb auto-btn" id="btn-auto"   onclick="toggleAuto()"   style="flex:1;height:22px;font-size:9px">AUTO</button>
+        <button class="cb" onclick="fetch('/cmd/manual').then(()=>setManual())" style="flex:1;height:22px;font-size:9px;border-color:var(--txd);color:var(--txd)">MANUAL</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Telemetry chart + event log -->
+  <div id="f-chart" class="panel">
+    <div style="display:flex;gap:2px;flex:1;min-height:0">
+      <!-- Chart -->
+      <div style="flex:1.5;display:flex;flex-direction:column;gap:2px;padding:4px">
+        <div style="font-family:var(--sans);font-size:9px;letter-spacing:2px;color:var(--txd)">LIVE TELEMETRY</div>
+        <div class="chart-w"><canvas id="telem-chart"></canvas></div>
+      </div>
+      <!-- Event log -->
+      <div style="flex:1;display:flex;flex-direction:column;gap:2px;padding:4px;border-left:1px solid var(--bdr2)">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span style="font-family:var(--sans);font-size:9px;letter-spacing:2px;color:var(--txd)">EVENT LOG</span>
+          <div style="display:flex;gap:4px">
+            <button class="dl-btn" id="btn-sessions" onclick="toggleSessions()">SESSIONS</button>
+          </div>
+        </div>
+        <div id="event-log" class="ev-list scroll" style="flex:1;overflow-y:auto"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Camera feed -->
+  <div id="f-cam" class="panel">
+    <img id="cam-img" src="/stream" alt="cam">
+    <div id="cam-ov">
+      <span style="font-size:9px;color:var(--txd)">● LIVE</span>
+      <button class="cb" onclick="doCapture()"
+        style="padding:2px 8px;height:20px;border-color:var(--amb);color:var(--amb);font-size:9px">
+        CAPTURE
+      </button>
+    </div>
+  </div>
+
+</footer>
+
+<!-- Sessions modal overlay -->
+<div id="sessions-panel" style="display:none;position:fixed;bottom:204px;right:2px;width:320px;
+  background:var(--surf);border:1px solid var(--bdr);border-radius:3px;z-index:400;padding:8px">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+    <span style="font-family:var(--sans);font-size:11px;letter-spacing:2px;color:var(--txd)">SAVED SESSIONS</span>
+    <button class="dl-btn" onclick="toggleSessions()">CLOSE</button>
+  </div>
+  <div id="sessions-list" style="max-height:200px;overflow-y:auto"></div>
+</div>
+
+<!-- ══════════════════════════════════════════════════════════════════════════ -->
+<script>
+const DEG = Math.PI / 180;
+const POLL_MS = 500;
+const MAX_PTS = 60;
+
+let autoMode = false;
+let cmdActive = false, cmdTimer = null;
+let missionStart = Date.now();
+let frameCount = 0, lastFps = Date.now();
+let simX = 0, simY = 0;
+let lastCmd = "stop";
+let replayTimer = null, replayFrames = [], replayIdx = 0;
+
+// ── Clock ──────────────────────────────────────────────────────────────────────
+setInterval(() => {
+  document.getElementById("clock").textContent = new Date().toLocaleTimeString();
+  const t = Math.floor((Date.now() - missionStart) / 1000);
+  const hh = String(Math.floor(t/3600)).padStart(2,"0");
+  const mm = String(Math.floor(t%3600/60)).padStart(2,"0");
+  const ss = String(t%60).padStart(2,"0");
+  document.getElementById("h-elapsed").textContent = `T+${hh}:${mm}:${ss}`;
+}, 1000);
+
+// ── Motor commands ─────────────────────────────────────────────────────────────
+async function sendCmd(cmd) {
+  try {
+    const r = await fetch(`/cmd/${cmd}`);
+    const d = await r.json();
+    lastCmd = cmd;
+    document.getElementById("h-cmd").textContent = cmd.toUpperCase();
+    document.getElementById("failsafe-banner").style.display =
+      (!d.ok && d.blocked === "failsafe") ? "block" : "none";
+    return d;
+  } catch(e) { console.warn(e); }
+}
+
+const BTN_IDS = { forward:"fwd", backward:"back", left:"left", right:"right" };
+function startCmd(cmd) {
+  if (autoMode) return;
+  sendCmd(cmd);
+  cmdActive = true;
+  cmdTimer = setInterval(() => { if (cmdActive) sendCmd(cmd); }, 400);
+  document.getElementById(`btn-${BTN_IDS[cmd] || cmd}`)?.classList.add("pressed");
+}
+function endCmd() {
+  if (!cmdActive) return;
+  cmdActive = false;
+  clearInterval(cmdTimer);
+  sendCmd("stop");
+  document.querySelectorAll(".cb.pressed").forEach(b => b.classList.remove("pressed"));
+}
+
+// Keyboard
+const KEY_MAP = { ArrowUp:"forward", ArrowDown:"backward", ArrowLeft:"left", ArrowRight:"right", w:"forward", s:"backward", a:"left", d:"right", " ":"stop" };
+document.addEventListener("keydown", e => {
+  if (autoMode) return;
+  const cmd = KEY_MAP[e.key]; if (!cmd) return;
+  e.preventDefault();
+  if (cmd === "stop") { sendCmd("stop"); return; }
+  if (!cmdActive) startCmd(cmd);
+});
+document.addEventListener("keyup", e => {
+  const cmd = KEY_MAP[e.key];
+  if (cmd && cmd !== "stop") endCmd();
+});
+
+async function toggleAuto() {
+  if (!autoMode) {
+    await fetch("/cmd/auto");
+    autoMode = true;
+    document.getElementById("btn-auto").classList.add("active");
+    setModeBadge("auto");
+  } else { setManual(); }
+}
+async function setManual() {
+  await fetch("/cmd/manual");
+  autoMode = false;
+  document.getElementById("btn-auto").classList.remove("active");
+  setModeBadge("manual");
+}
+function setModeBadge(mode) {
+  const el = document.getElementById("mode-badge");
+  el.textContent = mode.toUpperCase();
+  el.className = mode;
+  document.getElementById("h-mode").textContent = mode.toUpperCase();
+}
+
+// ── Gauge ──────────────────────────────────────────────────────────────────────
+function drawGauge(id, val, min, max, col) {
+  const c = document.getElementById(id); if (!c) return;
+  const ctx = c.getContext("2d"), cx = c.width/2, cy = c.height/2, r = cx - 4;
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.beginPath(); ctx.arc(cx,cy,r,.75*Math.PI,2.25*Math.PI);
+  ctx.strokeStyle = "rgba(20,32,56,.8)"; ctx.lineWidth = 4; ctx.stroke();
+  const pct = Math.max(0, Math.min(1, (val-min)/(max-min)));
+  ctx.beginPath(); ctx.arc(cx,cy,r,.75*Math.PI,.75*Math.PI+pct*1.5*Math.PI);
+  ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.stroke();
+}
+
+// ── Chart ──────────────────────────────────────────────────────────────────────
+const cLabels=[], cTemp=[], cGas=[], cDist=[];
+let chart;
+function initChart() {
+  const ctx = document.getElementById("telem-chart").getContext("2d");
+  chart = new Chart(ctx, {
+    type:"line",
+    data:{
+      labels:cLabels,
+      datasets:[
+        {label:"Temp",  data:cTemp, borderColor:"#ff6644",borderWidth:1.5,pointRadius:0,tension:.4,yAxisID:"y"},
+        {label:"Gas/10",data:cGas,  borderColor:"#ffb300",borderWidth:1.5,pointRadius:0,tension:.4,yAxisID:"y"},
+        {label:"Dist",  data:cDist, borderColor:"#00c8ff",borderWidth:1.5,pointRadius:0,tension:.4,yAxisID:"y2"},
+      ]
+    },
+    options:{
+      responsive:true,maintainAspectRatio:false,animation:false,
+      scales:{
+        x:{display:false},
+        y: {ticks:{color:"#3a5570",font:{size:9}},grid:{color:"rgba(20,32,56,.5)"},position:"left"},
+        y2:{ticks:{color:"#00c8ff",font:{size:9}},grid:{display:false},position:"right"},
+      },
+      plugins:{legend:{labels:{color:"#9ab8d0",boxWidth:8,font:{size:9,family:"Share Tech Mono"}}}}
+    }
+  });
+}
+
+// ── Telemetry poll ─────────────────────────────────────────────────────────────
+const CLS_COLORS = { "SAFE":"#00e87a","NORMAL":"#00c8ff","POSSIBLE HOTSPOT":"#ffb300","UNSAFE":"#ff2244" };
+
+async function pollTelemetry() {
+  if (replayTimer) return;   // skip live polling during replay
+  try {
+    const r = await fetch("/api/telemetry");
+    const d = await r.json();
+    applyTelemetry(d);
+  } catch(e) { document.getElementById("d-motor").className = "dot dead"; }
+}
+
+function applyTelemetry(d) {
+  // Sensors
+  document.getElementById("s-temp").textContent  = d.temperature?.toFixed(1)  ?? "--";
+  document.getElementById("s-gas").textContent   = d.gas?.toFixed(0)          ?? "--";
+  document.getElementById("s-press").textContent = d.pressure?.toFixed(1)     ?? "--";
+  document.getElementById("s-dist").textContent  = d.distance_cm?.toFixed(0)  ?? "--";
+  document.getElementById("s-ax").textContent    = d.ax?.toFixed(3)           ?? "--";
+  document.getElementById("s-ay").textContent    = d.ay?.toFixed(3)           ?? "--";
+  document.getElementById("s-az").textContent    = d.az?.toFixed(3)           ?? "--";
+
+  // IMU
+  document.getElementById("vp2").textContent = (d.pitch?.toFixed(1)??0) + "°";
+  document.getElementById("vr").textContent  = (d.roll?.toFixed(1) ??0) + "°";
+  document.getElementById("vy").textContent  = (d.yaw?.toFixed(1)  ??0) + "°";
+  document.getElementById("h-p").textContent = d.pitch?.toFixed(1)  ?? 0;
+  document.getElementById("h-r").textContent = d.roll?.toFixed(1)   ?? 0;
+  document.getElementById("h-y").textContent = d.yaw?.toFixed(1)    ?? 0;
+  document.getElementById("h-temp").textContent = d.temperature?.toFixed(1) ?? "--";
+  document.getElementById("h-gas").textContent  = d.gas?.toFixed(0) ?? "--";
+  document.getElementById("h-dist").textContent = (d.distance_cm?.toFixed(0) ?? "--") + " cm";
+  document.getElementById("h-cmd").textContent  = (d.last_cmd ?? "stop").toUpperCase();
+
+  drawGauge("gp", d.pitch ?? 0, -90, 90, "#00c8ff");
+  drawGauge("gr", d.roll  ?? 0, -90, 90, "#9b6dff");
+  drawGauge("gy", (d.yaw??0)%360, 0, 360, "#ffb300");
+
+  // Distance bar
+  const dist = d.distance_cm ?? 999;
+  const bar = document.getElementById("db");
+  bar.style.width = Math.min(100, dist) + "%";
+  bar.style.background = dist < 20 ? "var(--red)" : dist < 40 ? "var(--amb)" : "var(--grn)";
+
+  // Classification
+  const cls = d.classification ?? {};
+  const col = CLS_COLORS[cls.label] || "var(--acc)";
+  document.getElementById("env-label").textContent = cls.label ?? "--";
+  document.getElementById("env-label").style.color = col;
+  document.getElementById("env-bar").style.width   = ((cls.score??0)/6*100) + "%";
+  document.getElementById("env-bar").style.background = col;
+  document.getElementById("env-reason").textContent = cls.reason ?? "";
+
+  // 3D badge
+  const badge = document.getElementById("cls-badge");
+  const lbl   = document.getElementById("cls-label");
+  lbl.textContent = cls.label ?? "--";
+  lbl.style.color = col; lbl.style.borderColor = col;
+  badge.classList.add("show");
+  clearTimeout(badge._t);
+  badge._t = setTimeout(() => badge.classList.remove("show"), 2000);
+
+  // Failsafe banner
+  document.getElementById("failsafe-banner").style.display = d.failsafe ? "block" : "none";
+
+  // Mode badge
+  const mode = d.mission?.running ? "mission" : (d.mode ?? "manual");
+  setModeBadge(mode);
+  if (!autoMode && d.mode === "auto") {
+    autoMode = true;
+    document.getElementById("btn-auto").classList.add("active");
+  }
+
+  // Mission progress
+  const mis = d.mission;
+  const mpw = document.getElementById("mis-prog-wrap");
+  if (mis && mis.running) {
+    mpw.style.display = "block";
+    document.getElementById("mis-prog-label").textContent = "RUNNING: " + (mis.mission ?? "");
+    const pct = mis.total ? Math.round(mis.step / mis.total * 100) : 0;
+    document.getElementById("mis-prog-bar").style.width = pct + "%";
+    document.getElementById("mis-step-desc").textContent = `[${mis.step+1}/${mis.total}] ${mis.desc ?? ""}`;
+  } else {
+    mpw.style.display = "none";
+  }
+
+  // Status dots
+  const dot = (id, hw) => {
+    document.getElementById(id).className = "dot " + (hw ? "live" : "warn");
+  };
+  dot("d-motor",   d.hw_motors);
+  dot("d-arduino", d.hw_arduino);
+  dot("d-ultra",   d.hw_ultrasonic);
+  const hwTxt = (hw) => hw ? "HW" : "SIM";
+  const hwCol = (hw) => hw ? "var(--grn)" : "var(--amb)";
+  const hw = (id, v) => { const e = document.getElementById(id); e.textContent = hwTxt(v); e.style.color = hwCol(v); };
+  hw("hw-mot", d.hw_motors);
+  hw("hw-ard", d.hw_arduino);
+  hw("hw-ult", d.hw_ultrasonic);
+
+  // Simulate XY
+  if (d.last_cmd === "forward")  { simX += Math.sin((d.yaw??0)*DEG)*.05; simY += Math.cos((d.yaw??0)*DEG)*.05; }
+  if (d.last_cmd === "backward") { simX -= Math.sin((d.yaw??0)*DEG)*.05; simY -= Math.cos((d.yaw??0)*DEG)*.05; }
+  document.getElementById("s-x").textContent = simX.toFixed(2);
+  document.getElementById("s-y").textContent = simY.toFixed(2);
+
+  // Chart
+  const t = new Date().toLocaleTimeString();
+  cLabels.push(t); cTemp.push(d.temperature); cGas.push((d.gas??0)/10); cDist.push(d.distance_cm);
+  if (cLabels.length > MAX_PTS) { cLabels.shift(); cTemp.shift(); cGas.shift(); cDist.shift(); }
+  chart.update();
+
+  // 3D rover
+  if (window.roverModel) {
+    window.roverModel.rotation.x = (d.pitch??0) * DEG;
+    window.roverModel.rotation.z = -(d.roll??0) * DEG;
+    window.roverModel.rotation.y = (d.yaw??0)   * DEG;
+  }
+  lastCmd = d.last_cmd ?? "stop";
+}
+
+// ── Event log poll ─────────────────────────────────────────────────────────────
+async function pollEvents() {
+  try {
+    const r = await fetch("/api/events?n=30");
+    const events = await r.json();
+    const el = document.getElementById("event-log");
+    el.innerHTML = events.map(ev => `
+      <div class="ev">
+        <span class="ev-time">${ev.time}</span>
+        <span class="ev-type ev-${ev.type}">${ev.type}</span>
+        <span class="ev-det">${ev.detail || ""}</span>
+      </div>`).join("");
+  } catch(e) {}
+}
+
+// ── Stats poll ─────────────────────────────────────────────────────────────────
+async function pollStats() {
+  try {
+    const r = await fetch("/api/stats");
+    const d = await r.json();
+    document.getElementById("hw-frm").textContent = d.frame_count ?? 0;
+    document.getElementById("hw-ses").textContent = d.session_id ?? "--";
+  } catch(e) {}
+}
+
+// ── Mission list ───────────────────────────────────────────────────────────────
+async function loadMissions() {
+  try {
+    const r = await fetch("/mission/list");
+    const missions = await r.json();
+    const el = document.getElementById("mis-list");
+    el.innerHTML = missions.map(m => `
+      <div class="mis-item" onclick="startMission('${m.id}')">
+        <div class="mis-name">${m.name} ${m.loop ? "↻" : ""}</div>
+        <div class="mis-desc">${m.desc} · ${m.steps} steps</div>
+      </div>`).join("");
+  } catch(e) {}
+}
+
+async function startMission(id) {
+  const r = await fetch(`/mission/start/${id}`);
+  const d = await r.json();
+  if (!d.ok) alert(d.error || "Could not start mission");
+}
+
+// ── Capture & pH ───────────────────────────────────────────────────────────────
+async function doCapture() {
+  try {
+    const r = await fetch("/capture", { method:"POST" });
+    const d = await r.json();
+    if (d.ok) { loadGallery(); if (d.ph) showPH(d.ph); }
+  } catch(e) {}
+}
+
+async function loadGallery() {
+  try {
+    const r = await fetch("/api/captures");
+    const files = await r.json();
+    const gallery = document.getElementById("gallery");
+    gallery.innerHTML = "";
+    files.forEach(f => {
+      const img = document.createElement("img");
+      img.src = `/captures/${f}`; img.title = f;
+      gallery.appendChild(img);
+    });
+  } catch(e) {}
+}
+
+async function uploadPH() {
+  const file = document.getElementById("ph-upload").files[0];
+  if (!file) { alert("Select an image first"); return; }
+  const fd = new FormData(); fd.append("image", file);
+  const r = await fetch("/api/analyze_ph", { method:"POST", body:fd });
+  showPH(await r.json());
+}
+
+function showPH(d) {
+  document.getElementById("ph-result").style.display = "flex";
+  document.getElementById("ph-cat").textContent  = (d.category ?? "--").toUpperCase();
+  document.getElementById("ph-val").textContent  = d.ph_estimate?.toFixed(1) ?? "--";
+  document.getElementById("ph-conf").textContent = (d.confidence ?? 0) + "%";
+  document.getElementById("ph-risk").textContent = d.hotspot_risk ? "YES ⚠" : "NO";
+  document.getElementById("ph-risk").style.color = d.hotspot_risk ? "var(--red)" : "var(--grn)";
+  ["acidic","neutral","alkaline"].forEach(k =>
+    document.getElementById("ph-"+k).classList.toggle("active", d.category === k));
+}
+
+// ── Sessions panel ─────────────────────────────────────────────────────────────
+let sessionsOpen = false;
+async function toggleSessions() {
+  sessionsOpen = !sessionsOpen;
+  const p = document.getElementById("sessions-panel");
+  p.style.display = sessionsOpen ? "block" : "none";
+  if (sessionsOpen) {
+    const r = await fetch("/api/sessions");
+    const sessions = await r.json();
+    document.getElementById("sessions-list").innerHTML = sessions.map(s => `
+      <div class="sess-item">
+        <div>
+          <div class="sess-name" onclick="startReplay('${s.name.replace('.csv','.jsonl')}')">${s.name}</div>
+          <div class="sess-info">${s.modified} · ${s.size_kb} KB</div>
+        </div>
+        <a href="/logs/${s.name}" download><button class="dl-btn">CSV</button></a>
+      </div>`).join("") || "<div style='color:var(--txd);font-size:10px'>No sessions yet</div>";
+  }
+}
+
+// ── Replay ─────────────────────────────────────────────────────────────────────
+async function startReplay(jsonlName) {
+  try {
+    const r = await fetch(`/api/replay/${jsonlName}`);
+    replayFrames = await r.json();
+    replayIdx = 0;
+    if (replayTimer) clearInterval(replayTimer);
+    document.getElementById("replay-bar").classList.add("show");
+    toggleSessions();
+    replayTimer = setInterval(() => {
+      if (replayIdx >= replayFrames.length) { stopReplay(); return; }
+      const frame = replayFrames[replayIdx++];
+      // Map JSONL keys to telemetry shape
+      applyTelemetry({
+        temperature: frame.temperature, gas: frame.gas,
+        pressure: frame.pressure, distance_cm: frame.distance_cm,
+        pitch: frame.pitch, roll: frame.roll, yaw: frame.yaw,
+        ax: frame.ax, ay: frame.ay, az: frame.az,
+        classification: { label: frame.classification, score: frame.score, reason: "Replay", color: "#00c8ff" },
+        mode: frame.mode, last_cmd: frame.last_cmd,
+        hw_motors: false, hw_arduino: false, hw_ultrasonic: false,
+        failsafe: false, mission: null,
+      });
+      document.getElementById("rp-label").textContent = `${replayIdx}/${replayFrames.length}`;
+    }, 200);
+  } catch(e) { console.error(e); }
+}
+function stopReplay() {
+  clearInterval(replayTimer); replayTimer = null;
+  replayFrames = []; replayIdx = 0;
+  document.getElementById("replay-bar").classList.remove("show");
+}
+
+// ── Three.js ───────────────────────────────────────────────────────────────────
+function initThree() {
+  const vp = document.getElementById("vp");
+  const canvas = document.getElementById("tc");
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x060a12, 1);
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(45, 1, .1, 100);
+  cam.position.set(3, 2.5, 4); cam.lookAt(0,0,0);
+  scene.add(new THREE.AmbientLight(0x1a3050, 2));
+  const dl = new THREE.DirectionalLight(0x00c8ff, 3); dl.position.set(5,8,5); scene.add(dl);
+  const fl = new THREE.DirectionalLight(0x9b6dff, 1.5); fl.position.set(-5,3,-5); scene.add(fl);
+  scene.add(new THREE.GridHelper(10, 20, 0x142038, 0x0a1828));
+
+  const rover = new THREE.Group();
+  const wfm = (col, op=1) => new THREE.MeshBasicMaterial({ color:col, wireframe:true, transparent:op<1, opacity:op });
+  const sol = new THREE.MeshPhongMaterial({ color:0x0a1828, emissive:0x001a30 });
+
+  // Body
+  const bg = new THREE.BoxGeometry(1.6,.35,1);
+  rover.add(Object.assign(new THREE.Mesh(bg, sol), { position: new THREE.Vector3(0,.3,0) }));
+  rover.add(Object.assign(new THREE.Mesh(bg, wfm(0x00c8ff,.55)), { position: new THREE.Vector3(0,.3,0) }));
+
+  // Dome
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(.22,8,6,0,Math.PI*2,0,Math.PI/2), wfm(0xffb300,.7));
+  dome.position.set(0,.5,0); rover.add(dome);
+
+  // Mast + camera
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,.5,6), new THREE.MeshBasicMaterial({color:0x00c8ff}));
+  mast.position.set(.5,.72,0); rover.add(mast);
+  const camBox = new THREE.Mesh(new THREE.BoxGeometry(.12,.1,.08), new THREE.MeshBasicMaterial({color:0x9b6dff}));
+  camBox.position.set(.5,1,0); rover.add(camBox);
+
+  // Wheels
+  const wg = new THREE.CylinderGeometry(.2,.2,.12,10);
+  const hg = new THREE.CylinderGeometry(.06,.06,.14,6);
+  [[-.85,.12,.55],[.85,.12,.55],[-.85,.12,-.55],[.85,.12,-.55]].forEach(p => {
+    const w = new THREE.Mesh(wg, wfm(0x9b6dff)); w.rotation.z = Math.PI/2; w.position.set(...p); rover.add(w);
+    const h = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({color:0x00c8ff})); h.rotation.z = Math.PI/2; h.position.set(...p); rover.add(h);
+  });
+
+  // Antenna + ball
+  const ant = new THREE.Mesh(new THREE.CylinderGeometry(.01,.01,.4,4), new THREE.MeshBasicMaterial({color:0x00c8ff}));
+  ant.position.set(-.5,.7,0); ant.rotation.z = .3; rover.add(ant);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(.04,6,6), new THREE.MeshBasicMaterial({color:0x00e87a}));
+  ball.position.set(-.65,.98,0); rover.add(ball);
+
+  // Ultrasonic front sensor
+  const us = new THREE.Mesh(new THREE.BoxGeometry(.3,.08,.06), new THREE.MeshBasicMaterial({color:0x00e87a}));
+  us.position.set(0,.32,.53); rover.add(us);
+
+  scene.add(rover);
+  window.roverModel = rover;
+
+  // Trail
+  const trailBuf = new Float32Array(300);
+  const trailGeo = new THREE.BufferGeometry();
+  trailGeo.setAttribute("position", new THREE.BufferAttribute(trailBuf, 3));
+  trailGeo.setDrawRange(0,0);
+  const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({color:0x00c8ff,transparent:true,opacity:.35}));
+  scene.add(trail);
+  let trailPts = [], tFrame = 0;
+
+  function resize() {
+    const w = vp.offsetWidth, h = vp.offsetHeight;
+    renderer.setSize(w,h); cam.aspect = w/h; cam.updateProjectionMatrix();
+  }
+  resize();
+  window.addEventListener("resize", resize);
+
+  let wheelIdx = 0;
+  function animate() {
+    requestAnimationFrame(animate);
+    rover.position.x = simX*.3; rover.position.z = simY*.3;
+    // Wheel spin
+    rover.children.forEach((c,i) => {
+      if (i >= 5 && i <= 8) {
+        if (lastCmd==="forward")  c.rotation.x += .07;
+        if (lastCmd==="backward") c.rotation.x -= .07;
+        if (lastCmd==="left")  c.rotation.x += (i%2===0 ? -.05 : .05);
+        if (lastCmd==="right") c.rotation.x += (i%2===0 ?  .05 : -.05);
+      }
+    });
+    ball.material.color.setHex(Date.now()%1000 < 500 ? 0x00e87a : 0x004430);
+    if (++tFrame % 10 === 0) {
+      trailPts.push(rover.position.x, .02, rover.position.z);
+      if (trailPts.length > 300) trailPts.splice(0,3);
+      const pos = trail.geometry.attributes.position;
+      for (let i=0;i<trailPts.length;i++) pos.array[i] = trailPts[i];
+      trail.geometry.setDrawRange(0, trailPts.length/3); pos.needsUpdate = true;
+    }
+    renderer.render(scene, cam);
+    frameCount++;
+    const now = Date.now();
+    if (now - lastFps > 1000) {
+      document.getElementById("h-fps").textContent = frameCount;
+      frameCount = 0; lastFps = now;
+    }
+  }
+  animate();
+}
+
+// ── Init ───────────────────────────────────────────────────────────────────────
+initChart();
+initThree();
+loadMissions();
+loadGallery();
+pollTelemetry();
+pollEvents();
+pollStats();
+setInterval(pollTelemetry, POLL_MS);
+setInterval(pollEvents, 2000);
+setInterval(pollStats, 5000);
+setInterval(loadGallery, 15000);
+</script>
+</body>
+</html>
