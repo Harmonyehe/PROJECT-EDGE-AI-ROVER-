@@ -1,161 +1,179 @@
 """
-motors.py — L298N Motor Driver Control
-Raspberry Pi 5 · BCM pin numbering
+motors.py — L298N Motor Driver
+Raspberry Pi 5 / Pi 4 compatible
 
-Wiring:
-    ENA → GPIO 12 (PWM, left motors)
-    IN1 → GPIO 23
-    IN2 → GPIO 25
-    ENB → GPIO 13 (PWM, right motors)
-    IN3 → GPIO 27
-    IN4 → GPIO 22
-    GND → Pi GND  (MUST share with L298N GND)
-    12V → Battery positive
+Backend priority:
+  1. lgpio   (Pi 5 native — pip install lgpio rpi-lgpio)
+  2. RPi.GPIO (Pi 3/4    — pip install RPi.GPIO)
+  3. Simulation (prints commands, never crashes)
 
-IMPORTANT: Remove ENA/ENB jumpers on L298N board before use.
+Wiring (BCM pins — REMOVE ENA/ENB jumpers on L298N board):
+  ENA → GPIO 12 (PWM)   ENB → GPIO 13 (PWM)
+  IN1 → GPIO 23         IN3 → GPIO 27
+  IN2 → GPIO 24         IN4 → GPIO 22
+  GND → Pi GND (MUST share!)
+  12V → Battery+
 """
 
 import logging
 import threading
-import time
 
 log = logging.getLogger("motors")
 
-# ── Pin Definitions (BCM) ────────────────────────────────────────────────────
+# ── Pin Definitions (BCM) ─────────────────────────────────────────────────────
 ENA = 12
 IN1 = 23
-IN2 = 25
+IN2 = 24
 ENB = 13
 IN3 = 27
 IN4 = 22
 
-DEFAULT_SPEED = 75   # PWM duty cycle (0–100). Raise if motors stall.
+DEFAULT_SPEED = 75   # PWM duty cycle 0–100
 
-_pwm_a = None
-_pwm_b = None
+# ── Internal State ────────────────────────────────────────────────────────────
 _initialized = False
-_lock = threading.Lock()
-_SIMULATION = False
+_SIMULATION  = False
+_backend     = None   # "lgpio" | "rpigpio" | None
+_lock        = threading.Lock()
+
+_h         = None   # lgpio chip handle
+_lgpio_mod = None   # lgpio module reference
+
+_GPIO_mod = None    # RPi.GPIO module reference
+_pwm_a    = None
+_pwm_b    = None
 
 
-def _try_import_gpio():
-    """Return GPIO module or None if hardware unavailable."""
+# ── Backend Detection ─────────────────────────────────────────────────────────
+
+def _try_lgpio() -> bool:
+    """Pi 5: lgpio on gpiochip4 with software PWM."""
+    global _h, _lgpio_mod
     try:
-        import RPi.GPIO as GPIO
-        return GPIO
-    except (ImportError, RuntimeError):
-        return None
-
-
-GPIO = _try_import_gpio()
-
-
-def setup() -> bool:
-    """
-    Initialize GPIO and PWM. Returns True on success, False in sim mode.
-    Safe to call multiple times.
-    """
-    global _pwm_a, _pwm_b, _initialized, _SIMULATION
-
-    if _initialized:
-        return not _SIMULATION
-
-    if GPIO is None:
-        log.warning("RPi.GPIO not available — running in SIMULATION mode")
-        _SIMULATION = True
-        _initialized = True
+        import lgpio
+        h = lgpio.gpiochip_open(4)   # Pi 5 GPIO is on chip 4
+        for pin in (IN1, IN2, IN3, IN4):
+            lgpio.gpio_claim_output(h, pin, 0)
+        lgpio.tx_pwm(h, ENA, 1000, 0)   # 1 kHz, 0% duty
+        lgpio.tx_pwm(h, ENB, 1000, 0)
+        _h = h
+        _lgpio_mod = lgpio
+        log.info("Motors: lgpio backend (Pi 5), chip handle %d", h)
+        return True
+    except Exception as e:
+        log.debug("lgpio unavailable: %s", e)
         return False
 
+
+def _try_rpigpio() -> bool:
+    """Pi 3/4: RPi.GPIO hardware PWM."""
+    global _GPIO_mod, _pwm_a, _pwm_b
     try:
+        import RPi.GPIO as GPIO
         GPIO.setmode(GPIO.BCM)
         GPIO.setwarnings(False)
         for pin in (ENA, IN1, IN2, ENB, IN3, IN4):
             GPIO.setup(pin, GPIO.OUT)
             GPIO.output(pin, GPIO.LOW)
-
         _pwm_a = GPIO.PWM(ENA, 1000)
         _pwm_b = GPIO.PWM(ENB, 1000)
         _pwm_a.start(0)
         _pwm_b.start(0)
-
-        _initialized = True
-        _SIMULATION = False
-        log.info("Motors initialized (hardware)")
+        _GPIO_mod = GPIO
+        log.info("Motors: RPi.GPIO backend (Pi 3/4)")
         return True
-
-    except Exception as exc:
-        log.error("Motor setup failed: %s — falling back to simulation", exc)
-        _SIMULATION = True
-        _initialized = True
+    except Exception as e:
+        log.debug("RPi.GPIO unavailable: %s", e)
         return False
 
 
-def _drive(in1, in2, in3, in4, speed: int = DEFAULT_SPEED):
-    """Low-level motor driver. Thread-safe."""
+def setup() -> bool:
+    """
+    Auto-detect GPIO backend and initialise motors.
+    Returns True if real hardware found, False if simulation mode.
+    Safe to call multiple times.
+    """
+    global _initialized, _SIMULATION, _backend
+
+    if _initialized:
+        return not _SIMULATION
+
+    if _try_lgpio():
+        _backend    = "lgpio"
+        _SIMULATION = False
+    elif _try_rpigpio():
+        _backend    = "rpigpio"
+        _SIMULATION = False
+    else:
+        log.warning("No GPIO backend — motors in SIMULATION mode")
+        _backend    = None
+        _SIMULATION = True
+
+    _initialized = True
+    return not _SIMULATION
+
+
+# ── Low-Level Drive ───────────────────────────────────────────────────────────
+
+def _drive(in1: int, in2: int, in3: int, in4: int, speed: int = DEFAULT_SPEED):
     if _SIMULATION:
         return
-
     with _lock:
-        GPIO.output(IN1, in1)
-        GPIO.output(IN2, in2)
-        GPIO.output(IN3, in3)
-        GPIO.output(IN4, in4)
-        _pwm_a.ChangeDutyCycle(speed)
-        _pwm_b.ChangeDutyCycle(speed)
+        if _backend == "lgpio":
+            _lgpio_mod.gpio_write(_h, IN1, in1)
+            _lgpio_mod.gpio_write(_h, IN2, in2)
+            _lgpio_mod.gpio_write(_h, IN3, in3)
+            _lgpio_mod.gpio_write(_h, IN4, in4)
+            _lgpio_mod.tx_pwm(_h, ENA, 1000, speed)
+            _lgpio_mod.tx_pwm(_h, ENB, 1000, speed)
+        elif _backend == "rpigpio":
+            _GPIO_mod.output(IN1, in1)
+            _GPIO_mod.output(IN2, in2)
+            _GPIO_mod.output(IN3, in3)
+            _GPIO_mod.output(IN4, in4)
+            _pwm_a.ChangeDutyCycle(speed)
+            _pwm_b.ChangeDutyCycle(speed)
 
 
 # ── Public Movement API ───────────────────────────────────────────────────────
 
 def forward(speed: int = DEFAULT_SPEED):
-    """Drive both motors forward."""
-    _drive(GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.LOW  if not _SIMULATION else 0,
-           speed)
+    _drive(1, 0, 1, 0, speed)
     log.debug("forward @ %d%%", speed)
 
 
 def backward(speed: int = DEFAULT_SPEED):
-    """Drive both motors backward."""
-    _drive(GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.HIGH if not _SIMULATION else 1,
-           speed)
+    _drive(0, 1, 0, 1, speed)
     log.debug("backward @ %d%%", speed)
 
 
 def left(speed: int = DEFAULT_SPEED):
-    """Pivot left: right wheel forward, left wheel backward."""
-    _drive(GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.LOW  if not _SIMULATION else 0,
-           speed)
+    """Pivot left: left wheel back, right wheel forward."""
+    _drive(0, 1, 1, 0, speed)
     log.debug("left @ %d%%", speed)
 
 
 def right(speed: int = DEFAULT_SPEED):
-    """Pivot right: left wheel forward, right wheel backward."""
-    _drive(GPIO.HIGH if not _SIMULATION else 1,
-           GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.LOW  if not _SIMULATION else 0,
-           GPIO.HIGH if not _SIMULATION else 1,
-           speed)
+    """Pivot right: left wheel forward, right wheel back."""
+    _drive(1, 0, 0, 1, speed)
     log.debug("right @ %d%%", speed)
 
 
 def stop():
-    """Immediately cut all motor power."""
+    """Cut all motor power immediately."""
     if _SIMULATION:
-        log.debug("stop (sim)")
         return
     with _lock:
-        for pin in (IN1, IN2, IN3, IN4):
-            GPIO.output(pin, GPIO.LOW)
-        _pwm_a.ChangeDutyCycle(0)
-        _pwm_b.ChangeDutyCycle(0)
+        if _backend == "lgpio":
+            for pin in (IN1, IN2, IN3, IN4):
+                _lgpio_mod.gpio_write(_h, pin, 0)
+            _lgpio_mod.tx_pwm(_h, ENA, 1000, 0)
+            _lgpio_mod.tx_pwm(_h, ENB, 1000, 0)
+        elif _backend == "rpigpio":
+            for pin in (IN1, IN2, IN3, IN4):
+                _GPIO_mod.output(pin, 0)
+            _pwm_a.ChangeDutyCycle(0)
+            _pwm_b.ChangeDutyCycle(0)
     log.debug("stop")
 
 
@@ -163,21 +181,21 @@ def cleanup():
     """Graceful shutdown — call on app exit."""
     global _initialized
     stop()
-    if not _SIMULATION and _pwm_a and _pwm_b:
-        try:
-            _pwm_a.ChangeDutyCycle(0)
-            _pwm_a.stop()
-        except Exception:
-            pass
-        try:
-            _pwm_b.ChangeDutyCycle(0)
-            _pwm_b.stop()
-        except Exception:
-            pass
-        try:
-            GPIO.cleanup()
-        except Exception:
-            pass
+    try:
+        if _backend == "lgpio" and _h is not None:
+            _lgpio_mod.gpiochip_close(_h)
+        elif _backend == "rpigpio":
+            for obj in (_pwm_a, _pwm_b):
+                try:
+                    obj.stop()
+                except Exception:
+                    pass
+            try:
+                _GPIO_mod.cleanup()
+            except Exception:
+                pass
+    except Exception:
+        pass
     _initialized = False
     log.info("Motors cleaned up")
 

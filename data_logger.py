@@ -2,17 +2,18 @@
 data_logger.py — Telemetry Data Logger
 
 Writes every telemetry frame to:
-  logs/session_YYYYMMDD_HHMMSS.csv    — machine-readable, importable to Excel/pandas
-  logs/session_YYYYMMDD_HHMMSS.jsonl  — JSON lines for replay
+  logs/session_YYYYMMDD_HHMMSS.csv    — importable to Excel / pandas
+  logs/session_YYYYMMDD_HHMMSS.jsonl  — JSON lines for dashboard replay
 
-Also maintains a rolling in-memory event log (anomalies, commands, hotspots).
-Call data_logger.start() once at boot.
+Anomaly and obstacle events are debounced:
+  - ANOMALY logs only on classification change or every 30 s max
+  - OBSTACLE logs at most once every 5 s
+This prevents log spam during simulation.
 """
 
 import csv
 import json
 import logging
-import os
 import threading
 import time
 from datetime import datetime
@@ -34,30 +35,36 @@ CSV_FIELDS = [
     "arduino_ok", "ultrasonic_ok",
 ]
 
-# ── Session state ──────────────────────────────────────────────────────────────
-_session_id    = None
-_csv_path      = None
-_jsonl_path    = None
-_csv_writer    = None
-_csv_file      = None
-_jsonl_file    = None
-_start_time    = None
-_frame_count   = 0
-_lock          = threading.Lock()
+# ── Session State ─────────────────────────────────────────────────────────────
+_session_id   = None
+_csv_path     = None
+_jsonl_path   = None
+_csv_writer   = None
+_csv_file     = None
+_jsonl_file   = None
+_start_time   = None
+_frame_count  = 0
+_lock         = threading.Lock()
 
 # Rolling event log (shown in dashboard)
 _events: deque = deque(maxlen=200)
 
-# ── Public API ─────────────────────────────────────────────────────────────────
+# Debounce state for auto-events
+_last_anomaly_cls  = ""
+_last_anomaly_time = 0.0
+_last_obstacle_time = 0.0
+
+
+# ── Public API ────────────────────────────────────────────────────────────────
 
 def start() -> str:
-    """Open a new logging session. Returns session_id."""
+    """Open a new logging session. Returns session_id string."""
     global _session_id, _csv_path, _jsonl_path, _csv_writer
     global _csv_file, _jsonl_file, _start_time, _frame_count
 
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    _session_id = ts
-    _start_time = time.time()
+    ts           = datetime.now().strftime("%Y%m%d_%H%M%S")
+    _session_id  = ts
+    _start_time  = time.time()
     _frame_count = 0
 
     _csv_path   = LOGS_DIR / f"session_{ts}.csv"
@@ -66,7 +73,8 @@ def start() -> str:
     _csv_file   = open(_csv_path,   "w", newline="", buffering=1)
     _jsonl_file = open(_jsonl_path, "w", buffering=1)
 
-    _csv_writer = csv.DictWriter(_csv_file, fieldnames=CSV_FIELDS, extrasaction="ignore")
+    _csv_writer = csv.DictWriter(_csv_file, fieldnames=CSV_FIELDS,
+                                 extrasaction="ignore")
     _csv_writer.writeheader()
 
     log_event("SESSION_START", f"Logging to {_csv_path.name}")
@@ -74,17 +82,14 @@ def start() -> str:
     return ts
 
 
-_last_anomaly_cls   = ""
-_last_anomaly_time  = 0.0
-_last_obstacle_time = 0.0
-
 def write_frame(telemetry: dict, classification: dict, cmd: str, mode: str):
-    """Call this every time a new telemetry frame arrives (~2 Hz)."""
-    global _frame_count
+    """Write one telemetry frame. Call at ~2 Hz from background thread."""
+    global _frame_count, _last_anomaly_cls, _last_anomaly_time, _last_obstacle_time
+
     if _csv_writer is None:
         return
 
-    elapsed = round(time.time() - _start_time, 2) if _start_time else 0
+    elapsed      = round(time.time() - _start_time, 2) if _start_time else 0
     _frame_count += 1
 
     row = {
@@ -115,26 +120,31 @@ def write_frame(telemetry: dict, classification: dict, cmd: str, mode: str):
         except Exception as e:
             log.warning("Write error: %s", e)
 
-    # Auto-log anomaly events
-# Debounced anomaly logging — fires on change or every 30 s max
-global _last_anomaly_cls, _last_anomaly_time, _last_obstacle_time
-cls_label = classification.get("label", "")
-now = time.time()
-if cls_label in ("POSSIBLE HOTSPOT", "UNSAFE"):
-    if cls_label != _last_anomaly_cls or (now - _last_anomaly_time) > 30:
-        log_event("ANOMALY", f"{cls_label} — temp={telemetry.get('temperature',0):.1f}°C gas={telemetry.get('gas',0):.0f}ppm")
-        _last_anomaly_cls  = cls_label
-        _last_anomaly_time = now
-else:
-    _last_anomaly_cls = ""   # reset so next anomaly logs immediately
+    # ── Debounced anomaly logging ─────────────────────────────────────────────
+    cls_label = classification.get("label", "")
+    now       = time.time()
 
-dist = telemetry.get("distance_cm", 999)
-if 0 < dist < 20 and (now - _last_obstacle_time) > 5:
-    log_event("OBSTACLE", f"Distance {dist:.0f} cm — failsafe active")
-    _last_obstacle_time = now
+    if cls_label in ("POSSIBLE HOTSPOT", "UNSAFE"):
+        # Log on first occurrence or classification change; then at most every 30 s
+        if cls_label != _last_anomaly_cls or (now - _last_anomaly_time) > 30:
+            log_event("ANOMALY",
+                      f"{cls_label} — "
+                      f"temp={telemetry.get('temperature', 0):.1f}°C "
+                      f"gas={telemetry.get('gas', 0):.0f}ppm")
+            _last_anomaly_cls  = cls_label
+            _last_anomaly_time = now
+    else:
+        _last_anomaly_cls = ""   # reset so next anomaly logs immediately
+
+    # ── Debounced obstacle logging ────────────────────────────────────────────
+    dist = telemetry.get("distance_cm", 999)
+    if 0 < dist < 20 and (now - _last_obstacle_time) > 5:
+        log_event("OBSTACLE", f"Distance {dist:.0f} cm — failsafe active")
+        _last_obstacle_time = now
+
 
 def log_event(event_type: str, detail: str = ""):
-    """Add a timestamped event to the rolling log."""
+    """Add a timestamped event to the rolling in-memory log."""
     entry = {
         "time":   datetime.now().strftime("%H:%M:%S"),
         "type":   event_type,
@@ -159,7 +169,7 @@ def get_stats() -> dict:
 
 
 def list_sessions() -> list:
-    """Return all saved CSV sessions, newest first."""
+    """Return saved CSV sessions, newest first."""
     sessions = []
     for f in sorted(LOGS_DIR.glob("session_*.csv"), reverse=True):
         stat = f.stat()
@@ -172,12 +182,14 @@ def list_sessions() -> list:
 
 
 def close():
-    """Flush and close log files."""
+    """Flush and close log files on shutdown."""
     with _lock:
         try:
-            if _csv_file:   _csv_file.close()
-            if _jsonl_file: _jsonl_file.close()
+            if _csv_file:
+                _csv_file.close()
+            if _jsonl_file:
+                _jsonl_file.close()
         except Exception:
             pass
     log_event("SESSION_END", f"{_frame_count} frames logged")
-    log.info("Data logging closed after %d frames", _frame_count)
+    log.info("Data logging closed — %d frames", _frame_count)
